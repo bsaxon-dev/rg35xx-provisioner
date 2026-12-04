@@ -39,6 +39,8 @@ The GUI uses the same engine as the CLI, so the safety rules below apply identic
 | `ports list` / `ports install [-i] [--save]` | Fetch manifests / GitHub releases, filter by OS + arch; `-i` shows a checklist of compatible ports |
 | `roms` | Migrate ROMs from `--rom-source` folders into `Roms/<PLATFORM>/` |
 | `apply [-i] [--save]` | Full profile run: backup -> platforms/cores -> ports -> ROMs -> checklist; `-i` runs the platform/core/port pickers first |
+| `check-card <path>` | **Read-only** microSD safeguard check: which physical disk the path is on and whether the tool will write to it |
+| `install-garlicos2 --tf2 --init-script --rootfs [--tf1 --bootloader]` | Install GarlicOS 2 by **copying files** onto cards you already formatted exFAT (see below) |
 
 Common flags: `--os stock|garlicos|garlicos2` (prompted when omitted and not in the profile), `--tf1`, `--tf2`, `--profile`, `--dry-run` (global or per command), `--yes`, `--cache-dir`.
 
@@ -51,6 +53,20 @@ rg35xx-provisioner --dry-run apply --profile my-rg35xx.yaml --tf1 E:\ --tf2 F:\
 rg35xx-provisioner backup --os garlicos --tf1 E:\ -c saves -c configs --format zip
 rg35xx-provisioner restore 2026-12-03_101500 --os garlicos --tf1 E:\
 ```
+
+## Installing GarlicOS 2 (file copy, microSD only)
+
+GarlicOS 2 is installed by copying files, not by writing a disk image. `install-garlicos2` does exactly that, using files **you download yourself** from the official GarlicOS repos (nothing is downloaded or bundled; check each project's licence):
+
+1. Format the GarlicOS card (TF2) as **exFAT** yourself. The tool never formats or images a disk.
+2. Get the `init` file (GarlicOS/init_template), the armhf rootfs (GarlicOS/buildroot release) and, optionally, the bootloader for the stock card (GarlicOS/bootloader_anbernic_rg35xxplus).
+3. Run: `rg35xx-provisioner install-garlicos2 --tf2 E:\ --init-script init --rootfs rootfs.7z [--tf1 F:\ --bootloader bootloader.zip]` (`.7z` needs 7-Zip installed, or pass the extracted folder).
+
+It previews every file first, then asks you to type the card's size to confirm (or pass `--confirm-disk "29.7 GB"`, once per card). It writes only to `TF2/boot/` and, with `--bootloader`, the two bootloader entries (`device-resources`, `dmenu.bin`) on TF1; every other path raises `SafetyError`.
+
+**microSD-only safeguard.** Before writing, the OS is asked which physical disk the card path lives on. Writing is refused unless the disk: is an SD/MMC card (or a removable USB card reader; a warning is shown because a USB stick looks the same), is not the system/boot disk or disk 0, and is between 2 GB and 1 TiB. Network/UNC paths, fixed/NVMe/SATA disks and non-removable USB drives are refused. TF1 and TF2 must be different disks, and TF2 must already be exFAT. Try it with `check-card E:\`.
+
+Not covered: GarlicOS 1 and the stock firmware are raw disk images; use balenaEtcher or Rufus for those (they have their own system-drive protection). Verified on this PC only that `check-card` correctly refuses the system drive; no real SD card has been tried, and the exact init/rootfs file layout is taken from the GarlicOS READMEs, not tested on a device.
 
 ## Safety model
 - All writes go through one layer (`fsops.Ops`): dry-run, collision rules, LF enforcement for `.sh`, junk-file filtering.

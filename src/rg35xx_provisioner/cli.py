@@ -13,6 +13,7 @@ from . import __version__
 from .backup import create_snapshot, restore_snapshot
 from .context import Ctx, UsageError, build_ctx
 from .detect import is_interactive, list_drives, validate_card
+from .fsops import human
 from .models import CATEGORIES, PortSource, Profile
 from .oslayout import OSMode
 from .platforms import apply_platforms
@@ -436,6 +437,108 @@ def inspect_cmd(
     if out:
         out.write_text(_json.dumps(rep, indent=2), encoding="utf-8")
         console.print(f"\nFull report saved to {out} (folder names and counts only; no ROM file names).")
+
+
+def _show_disk(label: str, path: Path, info, verdict) -> None:
+    t = Table(show_header=False, box=None)
+    t.add_row(f"{label}", f"{path}  ->  {info.id}: {info.model or 'unknown model'}, {human(info.size)}, "
+                          f"bus {info.bus or '?'}, {'removable' if info.removable else 'not removable'}, "
+                          f"fs {info.fs or '?'}")
+    console.print(t)
+    for w in verdict.warnings:
+        console.print(f"  [yellow]warning:[/] {w}")
+    for p in verdict.problems:
+        console.print(f"  [red]refused:[/] {p}")
+
+
+@app.command("check-card")
+def check_card(path: Annotated[Path, typer.Argument(help="Card root, e.g. E:\\ or /media/me/CARD")]):
+    """Read-only: report whether a path is on a removable microSD card the tool is willing to write to."""
+    from .sdguard import GuardError, check_disk, lookup_disk
+    try:
+        info = lookup_disk(path)
+    except GuardError as e:
+        _fail(e)
+    v = check_disk(info)
+    _show_disk("Card", path, info, v)
+    console.print("[green]OK: safe removable SD card.[/green]" if v.ok else "[red]NOT accepted for writing.[/red]")
+    raise typer.Exit(0 if v.ok else 1)
+
+
+@app.command("install-garlicos2")
+def install_garlicos2_cmd(
+    tf2: Annotated[Path, typer.Option("--tf2", help="GarlicOS card (formatted exFAT). Gets boot/ + init + rootfs")],
+    init_script: Annotated[Path, typer.Option("--init-script", help="The `init` file from GarlicOS/init_template")],
+    rootfs: Annotated[Path, typer.Option("--rootfs", help="GarlicOS armhf rootfs: folder, .zip/.tar* or .7z (needs 7-Zip)")],
+    tf1: Annotated[Optional[Path], typer.Option("--tf1", help="Stock-OS card (only with --bootloader)")] = None,
+    bootloader: Annotated[Optional[Path], typer.Option("--bootloader", help="Bootloader folder/archive for TF1")] = None,
+    confirm_disk: Annotated[Optional[list[str]], typer.Option("--confirm-disk", help="Card size as shown (e.g. '29.7 GB'); repeat per card; skips the typed prompt")] = None,
+    dry_run: DryOpt = False,
+):
+    """Install GarlicOS 2 by copying files onto SD cards you already formatted. No formatting, no disk images.
+
+    Refuses anything that is not a removable microSD card. Previews first; you confirm by typing the card size."""
+    from .install import InstallGuard, InstallPlan, install_garlicos2
+    from .fsops import Ops
+    from .sdguard import GuardError, check_disk, confirmation_matches, lookup_disk
+    if bootloader and not tf1:
+        console.print("[red]error:[/] --bootloader needs --tf1")
+        raise typer.Exit(2)
+    targets = [("TF2 (GarlicOS)", tf2)] + ([("TF1 (stock)", tf1)] if bootloader else [])
+    infos = []
+    for label, p in targets:
+        try:
+            info = lookup_disk(p)
+        except GuardError as e:
+            _fail(e)
+        v = check_disk(info)
+        _show_disk(label, p, info, v)
+        if not v.ok:
+            console.print(f"[red]Not writing: {label} is not a safe removable SD card.[/red]")
+            raise typer.Exit(1)
+        infos.append((label, info))
+    if len(infos) == 2 and infos[0][1].id == infos[1][1].id:
+        console.print("[red]error:[/] TF1 and TF2 are the same physical disk.")
+        raise typer.Exit(1)
+    if infos[0][1].fs.lower() != "exfat":
+        console.print(f"[red]error:[/] the GarlicOS card must be formatted exFAT (it is {infos[0][1].fs or 'unknown'}). "
+                      "Format it yourself first; this tool never formats disks.")
+        raise typer.Exit(1)
+
+    plan = InstallPlan(tf2=tf2, init_script=init_script, rootfs=rootfs, tf1=tf1 if bootloader else None,
+                       bootloader=bootloader)
+    guard = InstallGuard(tf2, plan.tf1)
+
+    def run(dry: bool) -> list[str]:
+        ops = Ops(resolver=guard, dry_run=dry)  # type: ignore[arg-type]
+        try:
+            notes = install_garlicos2(plan, ops, log=lambda m: console.print(m))
+        except (UsageError, OSError) as e:
+            _fail(e)
+        ops.render(console)
+        return notes
+
+    console.rule("[bold yellow]Preview - nothing has been written yet")
+    run(True)
+    if dry_run or _state["dry_run"]:
+        return
+    if not confirm_disk and not is_interactive():
+        console.print("[yellow]Preview only: re-run with --confirm-disk \"<size>\" to apply.[/yellow]")
+        raise typer.Exit(2)
+    for label, info in infos:
+        if confirm_disk:
+            ok = any(confirmation_matches(info, c) for c in confirm_disk)
+        else:
+            console.print()
+            typed = Prompt.ask(f"Type the size of {label} as shown above ({human(info.size)}) to confirm", console=console)
+            ok = confirmation_matches(info, typed)
+        if not ok:
+            console.print("Size did not match; nothing was written.")
+            raise typer.Exit(1)
+    console.rule("[bold green]Applying")
+    for n in run(False):
+        console.print(n)
+    console.print("\nSafely eject the card(s) before removing them.")
 
 
 @app.command()
