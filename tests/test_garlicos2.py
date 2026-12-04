@@ -30,6 +30,23 @@ def g2(tmp_path):
 
 
 @pytest.fixture
+def g2_official(tmp_path):
+    """GarlicOS 2 card laid out as the official GarlicOS/buildroot README describes it."""
+    c = tmp_path / "g2official"
+    for d in ("boot", "Library/Game Boy Advance", "Library/Apps", "RetroArch/system", "RetroArch/saves",
+              "RetroArch/states", "RetroArch/screenshots"):
+        (c / d).mkdir(parents=True)
+    (c / "boot/rootfs.f2fs").write_bytes(b"fs")
+    (c / "Library/Game Boy Advance/zelda.gba").write_bytes(b"rom")
+    (c / "RetroArch/system/gba_bios.bin").write_bytes(b"bios-official")
+    (c / "RetroArch/saves/mgba/zelda.srm").parent.mkdir()
+    (c / "RetroArch/saves/mgba/zelda.srm").write_bytes(b"save-official")
+    (c / "RetroArch/states/zelda.state1").write_bytes(b"state-official")
+    (c / "RetroArch/screenshots/shot.png").write_bytes(b"png")
+    return c
+
+
+@pytest.fixture
 def stock_boot_card(tmp_path):
     c = tmp_path / "stockcard"
     for d in ("device-resources", "Roms"):
@@ -126,7 +143,7 @@ def test_ports_need_existing_ports_folder(mk_ctx, g2, port_zip, monkeypatch):
     from rg35xx_provisioner.context import UsageError
     monkeypatch.setattr(ports, "download", lambda c, p, client=None: port_zip)
     ctx = mk_ctx("garlicos2", g2)
-    with pytest.raises(UsageError, match="no PORTS folder"):
+    with pytest.raises(UsageError, match="no Library/Apps folder"):
         ports.install_port(ctx, ports.Port(id="p", url="x"))
 
 
@@ -145,3 +162,96 @@ def test_cli_roms_and_scan_with_garlicos2(g2, stock_boot_card, rom_src):
     assert "GarlicOS 2" in res.output and "No Library folder for FC" in res.output
     scan = r.invoke(app, ["scan", "--os", "garlicos2", "--tf1", str(stock_boot_card), "--tf2", str(g2)])
     assert scan.exit_code == 0, scan.output
+
+
+# --------------------------------------------------------------------------- official README layout
+def _cats(snap):
+    m = json.loads((snap / "manifest.json").read_text())
+    out = {}
+    for f in m["files"]:
+        out.setdefault(f["category"], set()).add(f["rel"])
+    return out
+
+
+def test_official_layout_detection_and_validation(g2_official):
+    assert guess_os(g2_official) is OSMode.GARLICOS2
+    v = validate_card(OSMode.GARLICOS2, g2_official, "tf2", dual=True)
+    assert not v.warnings and {"boot", "Library", "RetroArch"} <= set(v.found)
+    bare = validate_card(OSMode.GARLICOS2, g2_official.parent, "tf1")
+    assert bare.warnings
+
+
+def test_official_bios_saves_resolution(mk_ctx, g2_official, g2):
+    res = mk_ctx("garlicos2", g2_official).resolver
+    assert res.bios_dir() == g2_official / "RetroArch/system"
+    assert [p.name for p in res.saves_dirs()] == ["saves", "states"]
+    # third-party layout: no RetroArch folder, falls back to BIOS/
+    res3 = mk_ctx("garlicos2", g2).resolver
+    assert res3.bios_dir() == g2 / "BIOS" and res3.saves_dirs() == []
+    # an empty card gets the official default for new installs
+    (g2_official.parent / "empty").mkdir()
+    assert mk_ctx("garlicos2", g2_official.parent / "empty").resolver.bios_dir().as_posix().endswith("RetroArch/system")
+
+
+def test_official_backup_collects_retroarch_trees_as_is(mk_ctx, g2_official, tmp_path):
+    ctx = mk_ctx("garlicos2", g2_official)
+    snap = create_snapshot(ctx, ["saves", "bios"], "dir", tmp_path / "bk")
+    c = _cats(snap)
+    assert c["saves"] == {"RetroArch/saves/mgba/zelda.srm", "RetroArch/states/zelda.state1"}   # per-core tree kept
+    assert c["bios"] == {"RetroArch/system/gba_bios.bin"}                                      # screenshots untouched
+
+
+def test_backup_collects_both_bios_and_both_save_layouts(mk_ctx, g2_official, tmp_path):
+    (g2_official / "BIOS").mkdir()
+    (g2_official / "BIOS/extra.bin").write_bytes(b"x")
+    (g2_official / "Library/Game Boy Advance/old.srm").write_bytes(b"s")
+    snap = create_snapshot(mk_ctx("garlicos2", g2_official), ["saves", "bios"], "dir", tmp_path / "bk")
+    c = _cats(snap)
+    assert c["bios"] == {"RetroArch/system/gba_bios.bin", "BIOS/extra.bin"}
+    assert "Library/Game Boy Advance/old.srm" in c["saves"] and "RetroArch/saves/mgba/zelda.srm" in c["saves"]
+
+
+def test_official_restore_roundtrip(mk_ctx, g2_official, tmp_path):
+    ctx = mk_ctx("garlicos2", g2_official)
+    snap = create_snapshot(ctx, ["saves", "bios"], "zip", tmp_path / "bk")
+    (g2_official / "RetroArch/saves/mgba/zelda.srm").unlink()
+    (g2_official / "RetroArch/system/gba_bios.bin").unlink()
+    (g2_official / "RetroArch/states/zelda.state1").unlink()
+    restore_snapshot(ctx, str(snap))
+    assert (g2_official / "RetroArch/saves/mgba/zelda.srm").read_bytes() == b"save-official"
+    assert (g2_official / "RetroArch/system/gba_bios.bin").read_bytes() == b"bios-official"
+    assert (g2_official / "RetroArch/states/zelda.state1").exists()
+
+
+def test_guard_allows_only_used_retroarch_subfolders(mk_ctx, g2_official, stock_boot_card):
+    ctx = mk_ctx("garlicos2", stock_boot_card, g2_official)
+    for ok in ("RetroArch/system/a.bin", "RetroArch/saves/x/y.srm", "RetroArch/states/z.state", "Library/Apps/p/run.sh"):
+        ctx.ops.write_bytes(g2_official / ok, b"x")
+    for bad in ("RetroArch/screenshots/a.png", "RetroArch/thumbnails/a.png", "RetroArch/other.cfg",
+                "boot/init", "dmenu"):
+        with pytest.raises(SafetyError):
+            ctx.ops.write_bytes((stock_boot_card if bad == "dmenu" else g2_official) / bad, b"x")
+
+
+def test_ports_install_to_library_apps(mk_ctx, g2_official, port_zip, monkeypatch):
+    import rg35xx_provisioner.ports as ports
+    monkeypatch.setattr(ports, "download", lambda c, p, client=None: port_zip)
+    ctx = mk_ctx("garlicos2", g2_official)
+    assert ctx.resolver.ports_dir() == g2_official / "Library/Apps"
+    ports.install_port(ctx, ports.Port(id="p", url="x"))
+    installed = [f for f in (g2_official / "Library/Apps").rglob("*") if f.is_file()]
+    assert installed, "port files should land in Library/Apps"
+    assert not (g2_official / "Library/PORTS").exists() and not (g2_official / "Roms").exists()
+
+
+def test_ports_dry_run_names_library_apps_and_writes_nothing(mk_ctx, g2_official, port_zip, monkeypatch):
+    import rg35xx_provisioner.ports as ports
+    monkeypatch.setattr(ports, "download", lambda c, p, client=None: port_zip)
+    ctx = mk_ctx("garlicos2", g2_official, dry_run=True)
+    ports.install_port(ctx, ports.Port(id="p", url="x"))
+    assert not any((g2_official / "Library/Apps").iterdir())
+
+
+def test_ports_dir_for_other_modes_unchanged(mk_ctx, garlic1, stock1):
+    assert mk_ctx("garlicos", garlic1).resolver.ports_dir().name.upper() == "PORTS"
+    assert mk_ctx("stock", stock1).resolver.ports_dir().name.upper() == "PORTS"

@@ -96,6 +96,14 @@ def validate_card(os_mode: OSMode, root: Path, role: str, dual: bool = False) ->
         else:
             hit = _has(root, m)
         (v.found if hit else v.warnings).append(m if hit else f"{role.upper()}: expected '{m}/' not found")
+    if os_mode is OSMode.GARLICOS2 and not stock_boot_card:
+        # BIOS lives in RetroArch/system (official) or BIOS/ (third-party guide): accept either.
+        for m in ("RetroArch", "BIOS"):
+            if _has(root, m):
+                v.found.append(m)
+        if not _has(root, "RetroArch") and not _has(root, "BIOS"):
+            v.warnings.append(f"{role.upper()}: expected 'RetroArch/' (or 'BIOS/') not found - "
+                              "GarlicOS 2 creates it on first boot")
     if os_mode is OSMode.GARLICOS and role == "tf1":
         cfw = ci_child(root, "CFW")
         for sub in ("retroarch", "config", "lang", "skin"):

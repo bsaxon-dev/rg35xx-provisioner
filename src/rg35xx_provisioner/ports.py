@@ -225,7 +225,7 @@ def extract_archive(archive: Path, dest: Path) -> None:
 def normalize_root(staged: Path) -> Path:
     """Strip wrapper dirs like 'Roms/PORTS/' or a lone 'PORTS/' so contents map onto Roms/PORTS/."""
     cur = staged
-    for expected in ("roms", "ports"):
+    for expected in ("roms", "apps", "ports"):
         kids = [k for k in cur.iterdir() if k.name != "__MACOSX"]
         if len(kids) == 1 and kids[0].is_dir() and kids[0].name.lower() == expected:
             cur = kids[0]
@@ -237,8 +237,9 @@ def install_port(ctx: Ctx, port: Port, client: httpx.Client | None = None) -> li
     res = ctx.resolver
     ports_dir = res.ports_dir()
     if res.layout.discover_platform_dirs and not ports_dir.is_dir():
-        raise UsageError(f"no PORTS folder found in {res.layout.roms}/ on this {ctx.os_mode.label} card; "
-                         "the location for ports there is unconfirmed, so nothing was installed.")
+        where = res.layout.ports_subdir or f"{res.layout.roms}/PORTS"
+        raise UsageError(f"no {where} folder found on this {ctx.os_mode.label} card (GarlicOS creates it on first "
+                         "boot; this tool does not invent it), so nothing was installed.")
     if ctx.dry_run:
         cached = ctx.cache / "downloads"
         have = list(cached.glob(f"{port.id}-*")) if cached.exists() else []

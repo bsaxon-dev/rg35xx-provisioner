@@ -9,7 +9,7 @@ from pathlib import Path
 
 class OSMode(str, enum.Enum):
     GARLICOS = "garlicos"      # GarlicOS 1.x (original RG35XX): CFW/, Roms/, BIOS/, Saves/
-    GARLICOS2 = "garlicos2"    # GarlicOS 2.x (RG35XX Plus/H/SP): boot/, Library/<system>, BIOS/
+    GARLICOS2 = "garlicos2"    # GarlicOS 2.x (RG35XX Plus/H/SP): boot/, Library/<system>, RetroArch/{system,saves,states}
     STOCK = "stock"
 
     @property
@@ -140,6 +140,10 @@ class Layout:
     saves_in_roms: bool = False
     # Backup categories this layout cannot back up because their location is unconfirmed.
     unsupported: tuple[str, ...] = ()
+    # Extra BIOS locations (relative to a card root), most preferred first. Empty = just `bios`.
+    bios_candidates: tuple[str, ...] = ()
+    # Where ports/homebrew go (relative to the data card root). None = the PORTS system folder under `roms`.
+    ports_subdir: str | None = None
 
 
 GARLICOS = Layout(
@@ -170,23 +174,28 @@ STOCK = Layout(
     protected_root_names=frozenset({"zimage", "boot", "boot.ini", "uimage", "dtb", "rootfs.img", "system", "firmware"}),
 )
 
-# GarlicOS 2 (RG35XX Plus/H/SP). Source: RetroHandheldHQ GarlicOS setup guide (updated Sept 2026):
-# GarlicOS card (exFAT) holds boot/ (rootfs.f2fs + init), Library/<system>/ and BIOS/; the stock card
-# keeps dmenu/device-resources/Copying/ReadMe and must not be touched. NOT confirmed anywhere: where
-# cores/config/themes live and where saves go, so those categories are unsupported until `inspect`
-# output from a real card says otherwise.
+# GarlicOS 2 (RG35XX Plus/H/SP). Two sources, which disagree:
+#  * Official GarlicOS/buildroot README: exFAT card with boot/; first boot creates RetroArch/{system,saves,
+#    states,screenshots,thumbnails}, Library/<system>/ (each defined by a config.xml) and Library/Apps
+#    (homebrew). BIOS goes in RetroArch/system.
+#  * RetroHandheldHQ guide (third party): BIOS at the card root BIOS/, saves copied beside the games.
+# So BIOS is looked up in RetroArch/system first, then BIOS/ (both are backed up if both exist); saves are
+# taken from RetroArch/saves + RetroArch/states AND from save-like files under Library/. The stock card
+# keeps dmenu/device-resources/Copying/ReadMe and must not be touched. NOT stated by any source: the
+# config.xml format, core assignment, whether saves are per-core folders, launch-script format; so
+# configs/cores/themes stay unsupported until `inspect` output from a real card says otherwise.
 GARLICOS2 = Layout(
     os_mode=OSMode.GARLICOS2,
-    roms="Library", bios="BIOS", saves=(),
-    system_markers=("boot", "Library", "BIOS"),
-    data_markers=("boot", "Library", "BIOS"),
+    roms="Library", bios="RetroArch/system", saves=("RetroArch/saves", "RetroArch/states"),
+    system_markers=("boot", "Library"),
+    data_markers=("boot", "Library"),
     config_dir=None, cores_dir=None, themes_dir=None, coremapping=None,
     supports_imgs=False,
-    # "retroarch" is allowed because the official GarlicOS/buildroot README puts BIOS in RetroArch/system
-    # (and saves/states in RetroArch/saves, RetroArch/states); the third-party guide says BIOS/. Both are
-    # accepted as writable until `inspect` on a real card shows which one is real.
-    writable_top=frozenset({"library", "bios", "retroarch"}),
-    writable_nested=(),
+    writable_top=frozenset({"library", "bios"}),
+    # only the three RetroArch subfolders we use; screenshots/thumbnails and everything else stay untouched
+    writable_nested=("retroarch/system", "retroarch/saves", "retroarch/states"),
+    bios_candidates=("RetroArch/system", "BIOS"),
+    ports_subdir="Library/Apps",
     protected_root_names=frozenset({"boot", "dmenu", "copying", "readme", "device-resources"}),
     discover_platform_dirs=True,
     saves_in_roms=True,
@@ -253,20 +262,31 @@ class Resolver:
         return ci_child(base, platform)
 
     def ports_dir(self) -> Path:
+        if self.layout.ports_subdir:
+            return self.rel_dir(self.layout.ports_subdir, self.data_root)
         return self.roms_dir("PORTS")
 
+    def bios_dirs(self, root: Path | None = None) -> list[Path]:
+        """Every existing BIOS folder, preferred first (GarlicOS 2 can have RetroArch/system and BIOS/)."""
+        r = root or self.data_root
+        names = self.layout.bios_candidates or (self.layout.bios,)
+        return [p for p in (self.rel_dir(n, r) for n in names) if p.is_dir()]
+
     def bios_dir(self, root: Path | None = None) -> Path:
-        return ci_child(root or self.data_root, self.layout.bios)
+        """The BIOS folder to use: the first existing candidate, else the preferred (default) one."""
+        found = self.bios_dirs(root)
+        return found[0] if found else self.rel_dir(self.layout.bios, root or self.data_root)
 
     def saves_dir(self, root: Path | None = None) -> Path:
         r = root or self.data_root
         for n in self.layout.saves:
-            c = ci_child(r, n)
+            c = self.rel_dir(n, r)
             if c.exists():
                 return c
-        return r / (self.layout.saves[0] if self.layout.saves else "")
+        return self.rel_dir(self.layout.saves[0], r) if self.layout.saves else r
 
     def rel_dir(self, rel: str, root: Path | None = None) -> Path:
+        """Case-insensitive lookup of a '/'-separated path below a card root (default: TF1)."""
         p = root or self.system_root
         for part in rel.split("/"):
             p = ci_child(p, part)
@@ -277,9 +297,9 @@ class Resolver:
         r = root or self.data_root
         seen: dict[str, Path] = {}
         for n in self.layout.saves:
-            c = ci_child(r, n)
+            c = self.rel_dir(n, r)
             if c.is_dir():
-                seen.setdefault(c.name.lower(), c)
+                seen.setdefault(n.lower(), c)
         return list(seen.values())
 
     def config_dir(self) -> Path | None:
@@ -332,7 +352,8 @@ class Resolver:
         if root is None:
             return False
         rel = _norm(path).relative_to(_norm(root))
-        return bool(rel.parts) and rel.parts[0].lower() in {s.lower() for s in self.layout.saves}
+        joined = "/".join(x.lower() for x in rel.parts)
+        return any(joined == s.lower() or joined.startswith(s.lower() + "/") for s in self.layout.saves)
 
 
 def _norm(p: Path) -> Path:

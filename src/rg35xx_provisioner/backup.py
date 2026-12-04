@@ -70,7 +70,8 @@ def collect(res: Resolver, categories: list[str], roms_platforms: list[str] | No
                             items.append(Item(cat, label, f.relative_to(root).as_posix(), f, f.stat().st_size))
         elif cat == "bios":
             for label, root in res.data_roots():
-                add(cat, label, root, res.bios_dir(root))
+                for bd in res.bios_dirs(root):
+                    add(cat, label, root, bd)
         elif cat == "roms":
             for label, root in res.data_roots():
                 rd = res.roms_dir(root=root)
