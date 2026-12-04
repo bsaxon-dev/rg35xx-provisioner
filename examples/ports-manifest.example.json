@@ -1,0 +1,16 @@
+{
+  "ports": [
+    {
+      "id": "cavestory",
+      "name": "Cave Story (example entry)",
+      "version": "1.0",
+      "os": ["garlicos", "stock"],
+      "arch": ["armhf"],
+      "url": "https://example.invalid/cavestory-armhf.zip",
+      "sha256": null,
+      "size": 12000000,
+      "dest_subdir": "cavestory",
+      "game_data": [{ "filename": "data.pak", "description": "from your own copy of the game" }]
+    }
+  ]
+}

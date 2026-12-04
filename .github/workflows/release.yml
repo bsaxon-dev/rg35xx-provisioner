@@ -1,0 +1,83 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            cli: rg35xx-provisioner-windows-x64.exe
+            gui: rg35xx-provisioner-gui-windows-x64.exe
+            src_cli: dist/rg35xx-provisioner.exe
+            src_gui: dist/rg35xx-provisioner-gui.exe
+          - os: ubuntu-latest
+            cli: rg35xx-provisioner-linux-x86_64
+            gui: rg35xx-provisioner-gui-linux-x86_64
+            src_cli: dist/rg35xx-provisioner
+            src_gui: dist/rg35xx-provisioner-gui
+          - os: ubuntu-24.04-arm
+            cli: rg35xx-provisioner-linux-arm64
+            gui: rg35xx-provisioner-gui-linux-arm64
+            src_cli: dist/rg35xx-provisioner
+            src_gui: dist/rg35xx-provisioner-gui
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+
+      # Tk is needed to build/bundle the GUI on Linux (Windows ships it with Python).
+      # xvfb lets the GUI tests run on a headless runner.
+      - name: Install Tk and a virtual display (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y python3-tk tk xvfb
+
+      - run: python -m pip install -e ".[dev]"
+
+      - name: Tests (Linux, under a virtual display)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python -m pytest -q
+      - name: Tests
+        if: runner.os != 'Linux'
+        run: python -m pytest -q
+
+      - name: Build CLI
+        run: python -m PyInstaller --noconfirm --clean --onefile --name rg35xx-provisioner --paths src --collect-submodules rg35xx_provisioner packaging/entry.py
+      - name: Build GUI (windowed)
+        run: python -m PyInstaller --noconfirm --onefile --windowed --name rg35xx-provisioner-gui --paths src --collect-submodules rg35xx_provisioner packaging/gui_entry.py
+
+      - name: Smoke test CLI binary
+        shell: bash
+        run: ./${{ matrix.src_cli }} --version
+      - name: Smoke test Tk can start (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python -c "import tkinter; tkinter.Tk().destroy(); print('tk ok')"
+
+      - name: Rename artifacts
+        shell: bash
+        run: |
+          cp "${{ matrix.src_cli }}" "${{ matrix.cli }}"
+          cp "${{ matrix.src_gui }}" "${{ matrix.gui }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.cli }}
+          path: |
+            ${{ matrix.cli }}
+            ${{ matrix.gui }}
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - uses: softprops/action-gh-release@v2
+        with: { files: out/* }

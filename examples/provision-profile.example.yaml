@@ -1,0 +1,36 @@
+# rg35xx-provisioner apply --profile my-rg35xx.yaml --tf1 E:\ --tf2 F:\
+os_mode: garlicos            # garlicos | stock  (omit to be asked at runtime)
+# tf1: E:\                   # OS/system card (or pass --tf1)
+# tf2: F:\                   # optional ROMs/Ports/Saves card (or pass --tf2)
+
+backup:
+  dir: backups
+  format: zip                # dir | zip | tar.zst
+  categories: [saves, configs]   # saves bios configs cores roms themes
+  roms_platforms: []         # empty = all platform folders
+  cores: []                  # empty = all cores
+  auto_before_apply: true
+
+platforms:
+  enabled: [FC, SFC, GB, GBC, GBA, MD, PS, ARCADE, NEOGEO, PORTS]
+  cores:                     # GarlicOS only: written to CFW/config/coremapping.json (.bak made first)
+    GBA: gpsp_libretro.so
+
+ports:
+  arch: armhf
+  sources:
+    - { type: manifest, name: my-ports, url: ports-manifest.example.json }   # URL or local file
+    # - { type: github, name: some-ports, repo: owner/repo }                 # uses GITHUB_TOKEN if set
+  selected: [cavestory]
+
+roms:
+  sources: ['D:\ROMs', 'D:\More ROMs']
+  collision: skip            # skip | overwrite-newer | overwrite-all | checksum
+  checksum_algo: sha1        # sha1 | md5
+  sync_images: true
+  folder_aliases: { "Super Nintendo (USA)": SFC }
+  # extensions: { GBA: [gba, zip] }
+
+# Bring-your-own game data for ports: port id -> folder containing files you own.
+game_data_sources:
+  cavestory: 'D:\GameData\CaveStory'
